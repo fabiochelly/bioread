@@ -509,6 +509,16 @@ class MenuView(private val host: MainActivity, private val reader: ReaderView, i
         }
         pace.onStop = { Prefs.save() }
         col.addView(pace, LinearLayout.LayoutParams(-1, -2))
+        // Zones de toucher : Bioread (seul le haut du tiers gauche recule) ou classique (tout le
+        // tiers gauche recule, tout le tiers droit avance) ; le centre ouvre toujours les options.
+        val zones = Segmented(arrayOf("Bioread", "Gauche / droite"), Prefs.pageZones) { i ->
+            Prefs.pageZones = i
+            Prefs.save()
+            true
+        }
+        col.addView(label("Tourner la page au toucher", false, 13f).apply { setTextColor(soft) },
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        col.addView(zones, LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(5) })
 
         // --- Chaleur du soir (smartphone) : l'écran jaunit à l'approche du coucher du soleil.
         if (!Theme.eink) {

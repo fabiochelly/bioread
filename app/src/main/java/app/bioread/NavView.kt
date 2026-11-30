@@ -22,6 +22,10 @@ class NavView(private val host: MainActivity, private val reader: ReaderView) : 
     private var chapter: TextView? = null
     private var where: TextView? = null
     private var seek: PageSlider? = null
+    private var spots: LinearLayout? = null
+    private var spotBack: IconButton? = null
+    private var spotNext: IconButton? = null
+    private var spotCount: TextView? = null
     private var dragging = false
 
     init {
@@ -71,8 +75,23 @@ class NavView(private val host: MainActivity, private val reader: ReaderView) : 
         panel.addView(label(reader.title, true, 17f, 2).apply { setPadding(dp(20), dp(16), dp(20), 0) })
         chapter = label("", false, 14f).apply { setPadding(dp(20), dp(4), dp(20), 0) }
         panel.addView(chapter)
-        where = label("", true, 14f).apply { setPadding(dp(20), dp(12), dp(20), 0) }
-        panel.addView(where)
+        // Position, puis à droite l'historique des sauts : emplacement précédent, rang, suivant.
+        val line = LinearLayout(host)
+        line.gravity = Gravity.CENTER_VERTICAL
+        line.setPadding(dp(20), dp(6), dp(12), 0)
+        where = label("", true, 14f)
+        line.addView(where, LinearLayout.LayoutParams(0, -2, 1f))
+        val hist = LinearLayout(host)
+        hist.gravity = Gravity.CENTER_VERTICAL
+        spotBack = IconButton(host, IconButton.LEFT, 44, 22) { reader.spotStep(-1) }.apply { contentDescription = "Emplacement précédent" }
+        spotCount = label("", false, 12f)
+        spotNext = IconButton(host, IconButton.RIGHT, 44, 22) { reader.spotStep(1) }.apply { contentDescription = "Emplacement suivant" }
+        hist.addView(spotBack)
+        hist.addView(spotCount)
+        hist.addView(spotNext)
+        spots = hist
+        line.addView(hist, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(8) })
+        panel.addView(line)
 
         val sb = PageSlider(host)
         // Pendant le glissement on n'affiche que la page visée : la page n'est composée qu'au relâchement.
@@ -117,6 +136,15 @@ class NavView(private val host: MainActivity, private val reader: ReaderView) : 
         where?.text = "${positionText(page)}  ·  ${reader.percent()} %"
         sb.max = maxOf(1, total - 1)
         sb.progress = page - 1
+        // Historique des sauts : caché tant qu'il n'y a pas deux emplacements ; flèche estompée
+        // quand il n'y a rien de ce côté.
+        val place = reader.spotPlace()
+        spots?.visibility = if (place == null) View.INVISIBLE else View.VISIBLE
+        if (place != null) {
+            spotCount?.text = "${place.first}/${place.second}"
+            spotBack?.apply { val on = reader.canSpot(-1); isEnabled = on; alpha = if (on) 1f else 0.25f }
+            spotNext?.apply { val on = reader.canSpot(1); isEnabled = on; alpha = if (on) 1f else 0.25f }
+        }
     }
 
     /** Surlignages et notes du livre, dans l'ordre du texte : un toucher y mène, un appui long retire. */
@@ -130,6 +158,7 @@ class NavView(private val host: MainActivity, private val reader: ReaderView) : 
         chapter = null
         where = null
         seek = null
+        spots = null
         val head = LinearLayout(host).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(20), dp(14), dp(20), 0)
@@ -190,6 +219,7 @@ class NavView(private val host: MainActivity, private val reader: ReaderView) : 
         chapter = null
         where = null
         seek = null
+        spots = null
         val head = LinearLayout(host).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(20), dp(14), dp(20), dp(8))

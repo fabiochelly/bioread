@@ -57,6 +57,7 @@ object Prefs {
     var faithful = false    // « Fidèle au livre » : la mise en forme voulue par l'éditeur (CSS) est respectée
     var wordwise = false    // traduction sous les mots difficiles (livres anglais, voir WordWise)
     var wwLevel = 8000      // vocabulaire du lecteur : les mots de rang supérieur sont traduits
+    var pageZones = 0       // toucher : 0 = Bioread (haut-gauche recule), 1 = classique (tiers gauche recule, tiers droit avance, centre = options)
     // Synchronisation de la position (voir KoSync) : serveur, identifiant, empreinte du mot de passe, cet appareil.
     var syncServer = ""
     var syncBioread = false // le serveur est une page Bioread (index.php), pas un serveur KOReader
@@ -94,6 +95,7 @@ object Prefs {
         font = sp.getString("font", font)!!
         wordwise = sp.getBoolean("wordwise", wordwise)
         wwLevel = sp.getInt("wwLevel", wwLevel)
+        pageZones = sp.getInt("pageZones", pageZones)
         syncServer = sp.getString("syncServer", syncServer)!!
         syncBioread = sp.getBoolean("syncBioread", syncBioread)
         syncUser = sp.getString("syncUser", syncUser)!!
@@ -147,6 +149,7 @@ object Prefs {
             .putString("font", font)
             .putBoolean("wordwise", wordwise)
             .putInt("wwLevel", wwLevel)
+            .putInt("pageZones", pageZones)
             .putString("syncServer", syncServer)
             .putBoolean("syncBioread", syncBioread)
             .putString("syncUser", syncUser)

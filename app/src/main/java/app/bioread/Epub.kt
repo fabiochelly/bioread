@@ -172,6 +172,76 @@ class Epub(file: File) : Closeable {
                 }
             }
         }
+        enrich(out, index)
+        return out
+    }
+
+    /**
+     * Sommaire trop maigre (une entrée pour des dizaines de fichiers : recueils, œuvres
+     * complètes) : les chapitres ne figurent souvent que dans une page « Table des matières »
+     * écrite dans le texte, au début de chaque partie. Pour chaque entrée sans sous-entrée, on
+     * cherche dans ses premiers fichiers une page qui renvoie par au moins trois liens vers la
+     * suite de cette partie ; ses liens deviennent des sous-entrées. Ce qui sort de la partie
+     * (« Retour à la table des matières », autres livres) et ce que le sommaire donne déjà est ignoré.
+     */
+    private fun enrich(out: ArrayList<TocItem>, index: HashMap<String, Int>) {
+        if (out.isEmpty() || spine.size < 20 || out.size * 4 > spine.size) return
+        val have = HashSet<String>()
+        for (t in out) have.add("${t.spine}#${t.anchor ?: ""}")
+        val res = ArrayList<TocItem>(out.size)
+        var added = 0
+        for ((k, item) in out.withIndex()) {
+            res.add(item)
+            if (k + 1 < out.size && out[k + 1].depth > item.depth) continue   // a déjà ses sous-entrées
+            var end = spine.size
+            for (j in k + 1 until out.size) if (out[j].depth <= item.depth) { end = out[j].spine; break }
+            for (p in item.spine until minOf(end, item.spine + SCAN)) {
+                val links = pageLinks(p, index).filter { l ->
+                    (l.spine > p || (l.spine == p && l.anchor != null)) && l.spine < end && "${l.spine}#${l.anchor ?: ""}" !in have
+                }
+                if (links.size < 3) continue
+                val seen = HashSet<String>()
+                for (l in links) if (seen.add("${l.spine}#${l.anchor ?: ""}")) {
+                    res.add(TocItem(l.title, l.spine, l.anchor, item.depth + 1))
+                    added++
+                }
+                break
+            }
+        }
+        if (added > 0) {
+            // Dans l'ordre du livre, pour que la navigation (chapitre suivant, chapitre en cours) suive le texte.
+            val sorted = res.withIndex().sortedWith(compareBy({ it.value.spine }, { if (it.value.depth == 0) -1 else 0 }, { it.index })).map { it.value }
+            out.clear()
+            out.addAll(sorted)
+        }
+    }
+
+    /** Liens d'un fichier du spine vers le livre lui-même, avec leur texte. */
+    private fun pageLinks(p: Int, index: HashMap<String, Int>): List<TocItem> {
+        val base = spine[p]
+        val src = read(base) ?: return emptyList()
+        val t = Tok(src)
+        val out = ArrayList<TocItem>()
+        var link: String? = null
+        val label = StringBuilder()
+        while (true) {
+            when (t.next()) {
+                Tok.END -> break
+                Tok.OPEN -> if (t.name == "a") t.attr("href")?.let { h ->
+                    if (!h.contains(':')) { link = h; label.setLength(0) }
+                }
+                Tok.TEXT -> if (link != null) appendDecoded(label, t.s, t.textStart, t.textEnd, true)
+                Tok.CLOSE -> if (t.name == "a") {
+                    val h = link
+                    link = null
+                    val title = label.toString().replace(Regex("\\s+"), " ").trim()
+                    if (h == null || title.isEmpty()) continue
+                    val hash = h.indexOf('#')
+                    val s = if (hash == 0) p else index[resolvePath(base, h)] ?: continue
+                    out.add(TocItem(title, s, if (hash >= 0) h.substring(hash + 1).ifEmpty { null } else null, 0))
+                }
+            }
+        }
         return out
     }
 
@@ -190,4 +260,9 @@ class Epub(file: File) : Closeable {
     }
 
     override fun close() = zip.close()
+
+    companion object {
+        /** Fichiers examinés au début de chaque partie pour y trouver sa table des matières. */
+        private const val SCAN = 6
+    }
 }

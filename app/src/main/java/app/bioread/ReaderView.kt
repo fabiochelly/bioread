@@ -204,8 +204,33 @@ class ReaderView(private val host: MainActivity) : View(host) {
 
     private var downX = 0f
     private var downY = 0f
+    // Liseuse Onyx : un doigt posé sur le pied de page puis glissé vers le haut règle
+    // l'éclairage (voir [Light]) : moitié gauche, la luminosité ; moitié droite, la température.
+    // Le pied de page ne tourne pas la page au contact : ce geste n'en tourne donc jamais.
+    // Essayé : deux et trois doigts n'importe où sur la page. Le premier doigt tournait la
+    // page dès son contact (à rattraper ensuite), et le SystemUI d'Onyx s'empare du toucher
+    // dès que trois doigts se posent en moins de 200 ms. Abandonné.
+    private var footDown = false
+    private var footSlide = false
+    private var lightType = 0
+    private var lightY = 0f
+    private var lightFrom = 0
+    private var lightMax = 0
+    private var lightValue = -1
 
     private class Loc(val lc: LaidChapter, val p: Int)
+
+    /**
+     * Emplacements atteints autrement qu'en tournant les pages (sommaire, chapitre suivant,
+     * curseur, recherche, lien, surlignage, synchronisation) : les [SPOTS] derniers, du plus
+     * ancien au plus récent, pour y revenir depuis le panneau de navigation. Chaque saut range
+     * l'endroit quitté puis celui d'arrivée ; en quittant un emplacement, on retient la page où
+     * l'on était arrivé en lisant, pour la retrouver telle quelle. Propre au livre ouvert.
+     */
+    private class Spot(val spine: Int, val offset: Int)
+    private val spots = ArrayList<Spot>()
+    private var spotAt = -1
+    private var recordArrival = false
 
     /**
      * Appelé par les travaux de fond entre deux paragraphes (chapitre voisin composé d'avance,
@@ -236,6 +261,9 @@ class ReaderView(private val host: MainActivity) : View(host) {
 
     fun open(b: BookEntry) {
         close()
+        spots.clear()
+        spotAt = -1
+        recordArrival = false
         WordWise.forgetNames()
         book = b
         Highlights.open(b)
@@ -342,7 +370,7 @@ class ReaderView(private val host: MainActivity) : View(host) {
         partial = null
         setTypesetter(width, height, topInset, b.lang)
         startCounting(e, b)
-        show(ci.coerceIn(0, e.spine.size - 1), pos)
+        show(ci.coerceIn(0, e.spine.size - 1), false, pos)
     }
 
     /** Le mode « Fidèle au livre » vient de changer : les chapitres déjà analysés ne valent plus. */
@@ -541,6 +569,48 @@ class ReaderView(private val host: MainActivity) : View(host) {
         super.onDetachedFromWindow()
     }
 
+    /** Page affichée, si elle est composée. */
+    private fun here(): Spot? {
+        if (!ready || pendingPos != null || partial != null) return null
+        val lc = chapters[ci] ?: return null
+        return lc.pages.getOrNull(pi)?.let { Spot(ci, it.start) }
+    }
+
+    private fun samePage(a: Spot, b: Spot): Boolean {
+        if (a.spine != b.spine) return false
+        val lc = chapters[a.spine] ?: return a.offset == b.offset
+        return lc.pageFor(a.offset) == lc.pageFor(b.offset)
+    }
+
+    /** Ajoute [s] en dernier (ou remplace le dernier s'il est sur la même page) et s'y place. */
+    private fun remember(s: Spot) {
+        val last = spots.lastOrNull()
+        if (last != null && samePage(last, s)) spots[spots.lastIndex] = s
+        else {
+            spots.add(s)
+            while (spots.size > SPOTS) spots.removeAt(0)
+        }
+        spotAt = spots.lastIndex
+    }
+
+    /** Un emplacement précédent ([d] = -1) ou suivant ([d] = 1) existe dans l'historique. */
+    fun canSpot(d: Int) = spots.size >= 2 && spotAt + d in spots.indices
+
+    /** Rang de l'emplacement courant et taille de l'historique (pour l'affichage), ou null. */
+    fun spotPlace(): Pair<Int, Int>? = if (spots.size >= 2 && spotAt >= 0) Pair(spotAt + 1, spots.size) else null
+
+    /** Va à l'emplacement précédent ou suivant de l'historique, sans le modifier. */
+    fun spotStep(d: Int) {
+        if (!ready || pendingPos != null) return
+        val n = spotAt + d
+        if (n !in spots.indices) return
+        // L'emplacement quitté garde la page où l'on en était.
+        here()?.let { if (spotAt in spots.indices) spots[spotAt] = it }
+        spotAt = n
+        val s = spots[n]
+        show(s.spine, false) { it.pageFor(s.offset) }
+    }
+
     fun goTo(spine: Int, anchor: String?) {
         if (epub == null || ts == null) return
         show(spine) { lc -> if (anchor == null) 0 else lc.pageFor(lc.chapter.anchors[anchor] ?: 0) }
@@ -635,7 +705,18 @@ class ReaderView(private val host: MainActivity) : View(host) {
     /** Le livre ouvert reçoit-il les traductions sous les mots difficiles ? */
     fun glossable(): Boolean = book?.let { WordWise.applies(it.lang) } ?: false
 
-    private fun show(c: Int, pos: (LaidChapter) -> Int) {
+    private fun show(c: Int, pos: (LaidChapter) -> Int) = show(c, true, pos)
+
+    /** Saut vers le chapitre [c] ; [record] : l'endroit quitté et celui d'arrivée entrent dans l'historique. */
+    private fun show(c: Int, record: Boolean, pos: (LaidChapter) -> Int) {
+        if (record) {
+            here()?.let { h ->
+                // L'emplacement quitté passe en dernier, à jour de la page où l'on lisait.
+                if (spotAt in spots.indices && spotAt != spots.lastIndex) spots.removeAt(spotAt)
+                remember(h)
+            }
+        }
+        recordArrival = record
         pageTouch.jumped()
         ci = c
         pendingPos = pos
@@ -648,6 +729,10 @@ class ReaderView(private val host: MainActivity) : View(host) {
 
     private fun applyPending(lc: LaidChapter) {
         pi = (pendingPos ?: return)(lc).coerceIn(0, lc.pages.size - 1)
+        if (recordArrival) {
+            recordArrival = false
+            remember(Spot(lc.index, lc.pages[pi].start))
+        }
         val q = partial
         partial = null
         pendingPos = null
@@ -1700,14 +1785,16 @@ class ReaderView(private val host: MainActivity) : View(host) {
                 downX = e.x
                 downY = e.y
                 handled = false
+                footSlide = false
+                footDown = ts?.let { e.y > height - it.footerZone } == true && Light.available
                 // Tiers droit (page suivante) et tiers gauche (page précédente en haut, suivante
-                // en dessous), hors pied de page : la page tourne dès le contact, sans attendre
+                // en dessous ; précédente sur toute la hauteur en mode classique), hors pied de page : la page tourne dès le contact, sans attendre
                 // que le doigt se lève. Mêmes zones que [zone] ; un balayage part donc du centre.
                 val t = ts
                 if (t == null || e.y <= height - t.footerZone) {
                     val col = (e.x * 3 / width).toInt()
                     val d = if (col >= 2) 1
-                    else if (col == 0) (if ((e.y * 3 / height).toInt() == 0) -1 else 1) else 0
+                    else if (col == 0) (if (Prefs.pageZones == 1 || (e.y * 3 / height).toInt() == 0) -1 else 1) else 0
                     // Exception : sur un appel de note, le geste se décide au lever du doigt. Les
                     // mots de ces zones se choisissent en glissant depuis le centre (voir PageTouch).
                     if (d != 0 && !pageTouch.note(e.x, e.y)) {
@@ -1718,7 +1805,24 @@ class ReaderView(private val host: MainActivity) : View(host) {
                 }
                 if (!handled) pageTouch.arm(e.x, e.y)
             }
-            MotionEvent.ACTION_MOVE -> if (!handled) {
+            MotionEvent.ACTION_MOVE -> if (footSlide) {
+                val v = (lightFrom + Math.round((lightY - e.y) / (height * 0.6f) * lightMax)).coerceIn(if (lightType == Light.BRIGHTNESS) 1 else 0, lightMax)
+                if (v != lightValue) {
+                    lightValue = v
+                    Light.set(lightType, v)
+                }
+            } else if (footDown && !handled && downY - e.y > 24 * density && downY - e.y > abs(e.x - downX) * 1.5f) {
+                // Glissement vers le haut parti du pied de page : réglage de l'éclairage.
+                footSlide = true
+                handled = true
+                pageTouch.cancel()
+                lightType = if (downX < width / 2f) Light.BRIGHTNESS else Light.TEMPERATURE
+                lightMax = Light.max(lightType)
+                lightFrom = Light.get(lightType)
+                lightY = e.y   // la valeur part d'ici, sans saut
+                lightValue = -1
+                if (lightMax <= 0) footSlide = false
+            } else if (!handled) {
                 pageTouch.moved(e.x - downX, e.y - downY)
                 // Balayage : la page tourne dès que le doigt a glissé assez loin, sans attendre
                 // qu'il se lève. Vers la gauche : page suivante ; vers la droite : page précédente.
@@ -1728,21 +1832,34 @@ class ReaderView(private val host: MainActivity) : View(host) {
                     turn(if (dx < 0) 1 else -1)
                 }
             }
-            MotionEvent.ACTION_UP -> if (!handled) {
+            MotionEvent.ACTION_UP -> if (footSlide) {
+                footSlide = false
+                lightToast()
+            } else if (!handled) {
                 pageTouch.cancel()
                 if (abs(e.x - downX) < 20 * density && abs(e.y - downY) < 20 * density) tap(downX, downY)
             }
-            MotionEvent.ACTION_CANCEL -> pageTouch.cancel()
+            MotionEvent.ACTION_CANCEL -> { footSlide = false; pageTouch.cancel() }
         }
         return true
     }
 
-    /** Haut-gauche : page précédente. Centre et centre-haut : options. Pied de page : navigation. Ailleurs : page suivante. */
+    private fun lightToast() {
+        if (lightValue < 0 || lightMax <= 0) return
+        val what = if (lightType == Light.BRIGHTNESS) "Luminosité" else "Chaleur"
+        host.toast("$what : ${lightValue * 100 / lightMax} %")
+    }
+
+    /**
+     * Haut-gauche : page précédente. Centre et centre-haut : options. Pied de page : navigation. Ailleurs : page suivante.
+     * Mode classique ([Prefs.pageZones] = 1) : tiers gauche en entier, page précédente ; tiers droit, suivante ; centre, options.
+     */
     private fun zone(x: Float, y: Float): Int {
         val t = ts
         if (t != null && y > height - t.footerZone) return if (x > width - t.translateZone) TRANSLATE else if (x < t.searchZone) SEARCH else if (x < t.refreshZone) REFRESH else FOOTER
         val col = (x * 3 / width).toInt()
         val row = (y * 3 / height).toInt()
+        if (Prefs.pageZones == 1) return when (col) { 0 -> PREV; 1 -> MENU; else -> NEXT }
         return when {
             col == 0 && row == 0 -> PREV
             col == 1 && row <= 1 -> MENU
@@ -1777,6 +1894,9 @@ class ReaderView(private val host: MainActivity) : View(host) {
     companion object {
         /** Pages tournées entre deux envois de la position pendant la lecture (voir [syncPush]). */
         private const val SYNC_PAGES = 20
+
+        /** Emplacements retenus dans l'historique des sauts. */
+        private const val SPOTS = 10
 
         // Par vitesse (douce, normale, rapide, ultra) : durée du glissement sur smartphone, puis
         // nombre de bandes et durée du balayage sur liseuse. Moins de bandes = moins de
